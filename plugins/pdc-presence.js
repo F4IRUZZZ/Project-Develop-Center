@@ -7,7 +7,12 @@
 //   hasil salinan per-repo tidak punya dependency yang perlu ter-resolve.
 // - V1 (>= 1.18.29) membaca `server(ctx)` dan memakai hook yang dikembalikannya.
 // JANGAN tambah export lain (risiko registrasi ganda).
-const VERSI_PLUGIN = "2026.12.19";
+// Filter lokasi + prune (#250): subscribe V2 menerima event SEMUA lokasi di
+// server — instance ini hanya menangani sesi ber-directory folder ini.
+// Denyut berhenti untuk sesi hening >10 mnt (instance hidup sepanjang
+// service; tanpa prune kartu tak pernah padam setelah sesi ditutup), dan
+// cleanup saat unload menutup sesi dikenal (PATCH selesai).
+const VERSI_PLUGIN = "2026.12.19.1";
 // Butuh env di mesin: PDC_API_URL (default production; set eksplisit
 // untuk dev lokal), PDC_API_KEY (buat di webapp PDC > Pengaturan),
 // opsional PDC_MODE (plan/build).
@@ -28,7 +33,7 @@ const VERSI_PLUGIN = "2026.12.19";
 // sesiAktif dashboard (tak ada event tutup-proses di OpenCode, jadi
 // goodbye-message tak bisa diandalkan).
 
-const buatInti = async ({ client, project, directory, directorySumber = "adapter", appVersion = process.env.OPENCODE_VERSION ?? "tak-dikenal" }) => {
+const buatInti = async ({ client, project, directory, directorySumber = "adapter", appVersion = process.env.OPENCODE_VERSION ?? "tak-dikenal", ambilSesi = null }) => {
   // Semua state per-proses di bawah ini. directory/project/client berasal dari
   // adapter runtime: V1 `server(ctx)` (ctx.directory/worktree/project/client)
   // atau V2 `setup(ctx)` (ctx.location.directory/project + adapter ctx.session/ctx.app).
@@ -184,6 +189,53 @@ const buatInti = async ({ client, project, directory, directorySumber = "adapter
   const dikenal = new Map();
   const DENYUT_MS = 60000;
 
+  // Filter lokasi (#250): kepemilikan sesi ditentukan dari directory sesi
+  // (field event bila ada, else cache, else resolver adapter ctx.session.get).
+  // Hasil resolve-negatif TIDAK di-cache — event berikutnya mencoba lagi.
+  const cacheLokasi = new Map();
+  const lokasiDitolak = new Set();
+  const terakhirEvent = new Map(); // sessionId -> epoch ms event terakhir milik kita
+  const PRUNE_DENYUT_MS = 10 * 60 * 1000;
+  const normDirLokal = (d) => {
+    try {
+      return String(d || "")
+        .replace(/\\/g, "/")
+        .replace(/\/+$/, "")
+        .replace(/^([a-z]):/i, (_, c) => c.toLowerCase() + ":");
+    } catch {
+      return "";
+    }
+  };
+  const lokasiSesi = async (sid, event) => {
+    const p = event?.properties ?? {};
+    const dariEvent = p.directory ?? p.info?.directory ?? p.session?.directory ?? p.location?.directory ?? event?.directory;
+    if (typeof dariEvent === "string" && dariEvent) {
+      cacheLokasi.set(sid, dariEvent);
+      return dariEvent;
+    }
+    if (cacheLokasi.has(sid)) return cacheLokasi.get(sid);
+    if (!ambilSesi) return null;
+    try {
+      const d = await ambilSesi(sid);
+      if (typeof d === "string" && d) {
+        if (cacheLokasi.size > 500) cacheLokasi.clear();
+        cacheLokasi.set(sid, d);
+        return d;
+      }
+    } catch {
+      /* resolver gagal = tak ter-resolve (fail-closed di milikKita) */
+    }
+    return null;
+  };
+  const milikKita = async (sid, event) => {
+    if (!directory) return true;
+    const d = await lokasiSesi(sid, event);
+    if (!d) return false;
+    const a = normDirLokal(d);
+    const b = normDirLokal(directory);
+    return !!a && !!b && (a === b || a.startsWith(b + "/") || b.startsWith(a + "/"));
+  };
+
   // Daftarkan sesi (baru maupun lanjutan/Continue) — POST idempoten.
   // reopen=true hanya dari bukti hidup (event nyata): membuka kembali
   // baris yang sudah final. Denyut biasa TANPA flag ini. eksplisit (#210):
@@ -202,6 +254,7 @@ const buatInti = async ({ client, project, directory, directorySumber = "adapter
     if (hasil.ok) {
       dikenal.set(id, { repo_full: repo, mode, eksplisit });
       terakhir = id;
+      terakhirEvent.set(id, Date.now());
     }
     catat("daftar", { sessionId: id, rincian: { lewat, hasil: hasil.status, cuplik: hasil.cuplik ?? "" } });
     log(hasil.ok ? "info" : "warn", `lazy-register -> ${hasil.status} (${lewat})`, { sessionId: id });
@@ -248,6 +301,17 @@ const buatInti = async ({ client, project, directory, directorySumber = "adapter
       }
     }
     for (const [id, meta] of dikenal) {
+      // Prune (#250): sesi tanpa event apa pun >10 mnt berhenti di-denyut —
+      // instance plugin hidup sepanjang service, tanpa ini kartu tak pernah
+      // padam setelah sesi ditutup. Event berikutnya mendaftarkan ulang.
+      const heningMs = Date.now() - (terakhirEvent.get(id) ?? 0);
+      if (heningMs > PRUNE_DENYUT_MS) {
+        dikenal.delete(id);
+        denyutOk.delete(id);
+        terakhirEvent.delete(id);
+        catat("denyut-lewat", { sessionId: id, rincian: { alasan: "hening", hening_mnt: Math.floor(heningMs / 60000) } });
+        continue;
+      }
       const hasil = await kirim("/api/sessions", "POST", {
         session_id: id,
         repo_full: meta.repo_full,
@@ -646,6 +710,19 @@ const buatInti = async ({ client, project, directory, directorySumber = "adapter
     } catch {
       /* abaikan */
     }
+    // Filter lokasi (#250): event sesi lokasi lain diabaikan total — tanpa ini
+    // instance folder ini mendaftarkan/menyegarkan sesi folder lain (hantu
+    // di kartu repo yang salah). Log penolakan sekali per sesi.
+    const sidEvent = infoSesi(event).id;
+    if (sidEvent && !(await milikKita(sidEvent, event))) {
+      if (!lokasiDitolak.has(sidEvent)) {
+        if (lokasiDitolak.size > 500) lokasiDitolak.clear();
+        lokasiDitolak.add(sidEvent);
+        catat("lokasi-lewat", { sessionId: sidEvent, rincian: { tipe } });
+      }
+      return;
+    }
+    if (sidEvent) terakhirEvent.set(sidEvent, Date.now());
     // Jejak lifecycle selalu dicatat (#219); message.* hanya saat DEBUG
     // (terlalu deras untuk log selalu-on).
     if (SIKLUS.has(tipe) || DEBUG) {
@@ -917,6 +994,12 @@ const buatInti = async ({ client, project, directory, directorySumber = "adapter
         // Ekstraksi penuh (#223): t.sessionID saja rapuh terhadap drift
         // shape 1.18.x — pakai infoSesi (semua varian key + deep-scan).
         const sidMentah = infoSesi(t).id;
+        // Filter lokasi (#250) untuk jalur tool: hook V2 ter-scope host ke
+        // lokasi ini, tapi jalur V1/fallback bisa menerima sesi lain.
+        if (sidMentah && !(await milikKita(sidMentah, t))) {
+          catat("tool-lewat", { sessionId: sidMentah, rincian: { tool: namaTool, alasan: "lokasi-lain" } });
+          return;
+        }
         const paths = kumpulPath(t.args);
         // Fallback atribusi (#219): event tool tanpa ID sesi milik sesi
         // terakhir dikenal proses ini — dulu dibuang diam-diam bila tanpa
@@ -931,6 +1014,7 @@ const buatInti = async ({ client, project, directory, directorySumber = "adapter
           await daftarkan(sid, { lewat: `tool:${namaTool || "?"}`, reopen: true, mode: MODE });
         }
         if (sid) terakhir = sid;
+        if (sid) terakhirEvent.set(sid, Date.now());
         catat("tool", { sessionId: sid, rincian: { tool: namaTool, paths: paths.length, fallback: lewatFallback } });
         if (sid) await sinyalKerja(sid); // tool apa pun = bukti sibuk
         if (paths.length > 0 && alatTulis.test(namaTool)) {
@@ -949,7 +1033,22 @@ const buatInti = async ({ client, project, directory, directorySumber = "adapter
     process.removeListener("SIGINT", pendengarTutup.SIGINT);
   };
 
-  return { tangani, sesudahTool, tutup };
+  // Cleanup unload (#250): tutup sesi dikenal secara eksplisit agar kartu
+  // padam segera, bukan menunggu timeout server. Best-effort per sesi.
+  const tutupSesi = async () => {
+    for (const id of [...dikenal.keys()]) {
+      try {
+        await kirim("/api/sessions", "PATCH", { session_id: id, status: "selesai" });
+      } catch {
+        /* abaikan: penutupan best-effort */
+      }
+      dikenal.delete(id);
+      denyutOk.delete(id);
+      terakhirEvent.delete(id);
+    }
+  };
+
+  return { tangani, sesudahTool, tutup, tutupSesi };
 };
 
 // Adapter client V2 -> bentuk client V1 yang dipakai inti plugin
@@ -974,6 +1073,14 @@ export default {
       directory,
       directorySumber: "ctx.location.directory",
       appVersion: ctx.app?.version,
+      ambilSesi: async (sid) => {
+        try {
+          const s = await ctx.session.get({ sessionID: sid });
+          return s?.location?.directory ?? s?.directory ?? null;
+        } catch {
+          return null;
+        }
+      },
     });
     const controller = new AbortController();
     void (async () => {
@@ -996,7 +1103,7 @@ export default {
     }
     return () => {
       controller.abort();
-      inti.tutup();
+      void inti.tutupSesi().finally(() => inti.tutup());
     };
   },
   // OpenCode V1 (>= 1.18.29): membaca server() dan hook yang dikembalikannya.
@@ -1007,6 +1114,14 @@ export default {
       project: ctx?.project,
       directory,
       directorySumber: ctx?.directory ? "input.directory" : ctx?.worktree ? "worktree" : "cwd(fallback)",
+      ambilSesi: async (sid) => {
+        try {
+          const s = await ctx?.client?.session?.get({ id: sid });
+          return s?.directory ?? s?.location?.directory ?? null;
+        } catch {
+          return null;
+        }
+      },
     });
     return {
       event: async ({ event }) => {
@@ -1015,7 +1130,10 @@ export default {
       "tool.execute.after": async (toolInput) => {
         await inti.sesudahTool(toolInput);
       },
-      dispose: async () => inti.tutup(),
+      dispose: async () => {
+        await inti.tutupSesi();
+        inti.tutup();
+      },
     };
   },
 };

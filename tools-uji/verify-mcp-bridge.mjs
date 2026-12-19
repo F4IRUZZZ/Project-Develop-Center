@@ -28,7 +28,7 @@ cek("API default lama utuh", api.includes("LIMIT 100"));
 
 const plug = readFileSync(join(root, "plugins/pdc-presence.js"), "utf8");
 cek("presence default prod", plug.includes("https://project-develop-center.vercel.app") && !plug.includes('|| "http://localhost:3000"'));
-cek("presence versi cocok status (dual V1/V2: 2026.12.19)", plug.includes('VERSI_PLUGIN = "2026.12.19"'));
+cek("presence versi cocok status (dual V1/V2: 2026.12.19.1)", plug.includes('VERSI_PLUGIN = "2026.12.19.1"'));
 cek("presence format dual V2/V1", plug.includes("export default") && plug.includes("async setup(ctx)") && plug.includes("async server(ctx)"));
 
 const readme = readFileSync(join(root, "mcp-server/README.md"), "utf8");
