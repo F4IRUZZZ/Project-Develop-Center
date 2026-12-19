@@ -11,18 +11,19 @@ function cek(nama, ok, detail = "") {
 
 cek("plugins/pdc-presence.js", existsSync(join(root, "plugins/pdc-presence.js")));
 const src = readFileSync(join(root, "plugins/pdc-presence.js"), "utf8");
-cek("satu named export v1.18", src.includes("export const PdcPresence = async (input)"));
-cek("tanpa default-export V2", !src.includes("export default"));
-cek("tanpa ctx.event.subscribe", !src.includes("ctx.event.subscribe"));
-cek("tanpa ctx.location", !src.includes("ctx.location"));
-cek("pakai input.directory", src.includes("input?.directory") || src.includes("input.directory"));
+cek("satu default export dual {id,setup,server}", src.includes("export default") && src.includes('id: "pdc-presence"') && src.includes("async setup(ctx)") && src.includes("async server(ctx)"));
+cek("tanpa named export lama", !src.includes("export const PdcPresence"));
+cek("V2 ctx.event.subscribe", src.includes("ctx.event.subscribe"));
+cek("V2 ctx.location", src.includes("ctx.location"));
+cek("V2 ctx.tool.hook execute.after", src.includes('ctx.tool.hook("execute.after"'));
+cek("adapter directory V1/V2", src.includes("ctx?.directory") || src.includes("input?.directory"));
 cek("hook event", src.includes("event: async"));
 cek("hook tool.execute.after", src.includes('"tool.execute.after"'));
 cek("deteksi tool tulis", src.includes("edit|write|patch|apply"));
 cek("rekonsiliasi client.session.list", src.includes("client.session.list"));
 cek("denyut 60 dtk tetap", src.includes("DENYUT_MS = 60000") || src.includes("60000"));
 cek("tanpa kirim isi file", !src.includes("readFile") || src.includes("isi file tak pernah"));
-cek("versi 2026.10.21", src.includes('VERSI_PLUGIN = "2026.10.21"'));
+cek("versi 2026.12.19", src.includes('VERSI_PLUGIN = "2026.12.19"'));
 cek("denyut lapor transisi", src.includes("denyutOk") && src.includes("denyut gagal (mulai)") && src.includes("denyut pulih"));
 cek("resolve via fs + worktree", src.includes(".git") && src.includes("gitdir:"));
 cek("spawn git dihapus dari repoFull", !src.match(/repoFull[\s\S]{0,2000}execFileSync/));
@@ -48,7 +49,7 @@ cek("self-heal kerja (#223)", src.includes('catat("kerja-tanpa-daftar"') && src.
 cek("orphan flag (#223)", readFileSync(join(root, "app/api/sessions/route.ts"), "utf8").includes("orphan: projectId === null"));
 
 const st = readFileSync(join(root, "app/api/status/route.ts"), "utf8");
-cek("status samakan versi", st.includes('VERSI_PLUGIN_TERKINI = "2026.10.21"'));
+cek("status samakan versi", st.includes('VERSI_PLUGIN_TERKINI = "2026.12.19"'));
 
 const norm = (s) => s.replace(/\r\n/g, "\n");
 for (const salinan of [

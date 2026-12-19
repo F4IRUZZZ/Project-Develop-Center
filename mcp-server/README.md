@@ -13,22 +13,30 @@ npm run build
 
 ## Konfigurasi OpenCode
 
-Tambahkan ke settings OpenCode (`mcpServers`):
+Tambahkan ke `opencode.json` OpenCode (format V2: `mcp.servers.<nama>`,
+`command` sebagai array, env lewat substitution `{env:...}` — key dibuat di
+webapp: Pengaturan -> Buat key baru, lalu set sebagai env User `PDC_API_KEY`):
 
-```json
+```jsonc
 {
-  "mcpServers": {
-    "project-develop-center": {
-      "command": "node",
-      "args": ["D:\\Project Developments\\GITHUB\\Project-Develop-Center\\mcp-server\\dist\\index.js"],
-      "env": {
-        "PDC_API_URL": "https://project-develop-center.vercel.app",
-        "PDC_API_KEY": "pdc_... (buat di webapp: Pengaturan -> Buat key baru)"
+  "mcp": {
+    "servers": {
+      "project-develop-center": {
+        "type": "local",
+        "command": ["node", "D:\\Project Developments\\GITHUB\\Project-Develop-Center\\mcp-server\\dist\\index.js"],
+        "environment": {
+          "PDC_API_URL": "https://project-develop-center.vercel.app",
+          "PDC_API_KEY": "{env:PDC_API_KEY}"
+        }
       }
     }
   }
 }
 ```
+
+Client MCP lain yang memakai format `mcpServers` / `command` + `args` + `env`
+juga bisa memakai konfigurasi lama; OpenCode V2 memakai bentuk di atas.
+Alternatif via CLI: `opencode mcp add project-develop-center --global --env PDC_API_KEY={env:PDC_API_KEY} --env PDC_API_URL={env:PDC_API_URL} -- node "D:\Project Developments\GITHUB\Project-Develop-Center\mcp-server\dist\index.js"`.
 
 Jalankan manual (debug):
 
