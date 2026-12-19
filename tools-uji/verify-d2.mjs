@@ -30,7 +30,7 @@ cek("token server-side (tanpa session callback)", !auth.includes("session("));
 cek("route warisan repos dihapus", !existsSync(join(root, "app/api/repos/route.ts")));
 const dash = readFileSync(join(root, "app/api/dashboard/route.ts"), "utf8");
 cek("401 via sesiUser", dash.includes("401") || readFileSync(join(root, "lib/server-auth.ts"), "utf8").includes("401"));
-cek("max 10 repo via sync", readFileSync(join(root, "lib/sync.ts"), "utf8").includes("MAX_REPO"));
+cek("sync tanpa batas 10 repo (#254)", !readFileSync(join(root, "lib/sync.ts"), "utf8").includes("MAX_REPO"));
 
 const page = readFileSync(join(root, "app/page.tsx"), "utf8");
 cek("page LoginCard saat logout", page.includes("LoginCard"));
