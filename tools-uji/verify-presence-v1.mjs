@@ -23,9 +23,12 @@ cek("deteksi tool tulis", src.includes("edit|write|patch|apply"));
 cek("rekonsiliasi client.session.list", src.includes("client.session.list"));
 cek("denyut 60 dtk tetap", src.includes("DENYUT_MS = 60000") || src.includes("60000"));
 cek("tanpa kirim isi file", !src.includes("readFile") || src.includes("isi file tak pernah"));
-cek("versi 2026.12.19.1", src.includes('VERSI_PLUGIN = "2026.12.19.1"'));
+cek("versi 2026.12.19.2", src.includes('VERSI_PLUGIN = "2026.12.19.2"'));
 cek("filter lokasi (#250)", src.includes("milikKita") && src.includes("lokasi-lewat") && src.includes("ambilSesi"));
 cek("prune denyut hening (#250)", src.includes("PRUNE_DENYUT_MS") && src.includes("denyut-lewat") && src.includes('"hening"'));
+cek("prune 5 mnt (#256)", src.includes("PRUNE_DENYUT_MS = 5 * 60 * 1000"));
+cek("tombstone anti-rekonsiliasi (#256)", src.includes("pruneLewat.has(id)") && src.includes("pruneLewat.set(id, Date.now())"));
+cek("guard kesegaran rekonsiliasi (#256)", src.includes("updMs") && src.includes("it?.time?.updated"));
 cek("cleanup tutup sesi (#250)", src.includes("tutupSesi") && src.includes('status: "selesai"'));
 cek("denyut lapor transisi", src.includes("denyutOk") && src.includes("denyut gagal (mulai)") && src.includes("denyut pulih"));
 cek("resolve via fs + worktree", src.includes(".git") && src.includes("gitdir:"));
@@ -52,7 +55,7 @@ cek("self-heal kerja (#223)", src.includes('catat("kerja-tanpa-daftar"') && src.
 cek("orphan flag (#223)", readFileSync(join(root, "app/api/sessions/route.ts"), "utf8").includes("orphan: projectId === null"));
 
 const st = readFileSync(join(root, "app/api/status/route.ts"), "utf8");
-cek("status samakan versi", st.includes('VERSI_PLUGIN_TERKINI = "2026.12.19.1"'));
+cek("status samakan versi", st.includes('VERSI_PLUGIN_TERKINI = "2026.12.19.2"'));
 
 const norm = (s) => s.replace(/\r\n/g, "\n");
 for (const salinan of [
