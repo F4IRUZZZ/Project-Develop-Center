@@ -28,7 +28,7 @@ tanpa perintah PDC pun tetap terlacak per repo.
    - `PDC_MODE` — opsional, `plan` bila sesi itu dipakai untuk rencana saja.
 3. Restart total OpenCode (semua instance) agar plugin dimuat — atau di V2 jalankan `/reload` setelah file plugin diganti.
 4. Buka sesi di repo itu → kartu repo di PDC tampil **AI aktif** <10 detik.
-5. Diam 30 menit pun tetap menyala (denyut interval tiap 60 dtk); tutup OpenCode → padam ≤~4 menit.
+5. Sesi hening >10 menit berhenti di-denyut dan padam ≤~4 menit setelahnya; event berikutnya menyalakannya lagi. Instance plugin unload → sesi dikenal ditutup eksplisit (PATCH selesai).
 
 ## Sesi lanjutan (Continue/resume)
 
@@ -75,6 +75,8 @@ tanpa perintah PDC pun tetap terlacak per repo.
 - Batas jujur: close/kill/crash tak memicu event apa pun — PDC mendeteksinya
   via timeout 3 menit (tampilan), jadi "hantu aktif" 0–4 menit tak terhapus total.
 - Tanpa key (`PDC_API_KEY` kosong) plugin nonaktif sendiri.
+- **Filter lokasi (#250)**: `ctx.event.subscribe()` V2 menerima event *semua* lokasi di server. Instance plugin kini hanya menangani sesi yang `location.directory`-nya milik foldernya sendiri (resolver `ctx.session.get` + cache; tak ter-resolve = dilewati). Tanpa ini, sesi folder lain terdaftar hantu di kartu repo yang salah.
+- **Prune denyut (#250)**: instance plugin hidup sepanjang shared service, bukan sepanjang jendela TUI. Sesi tanpa event apa pun >10 menit dikeluarkan dari denyut (kartu padam via timeout server ±3 menit) dan hidup lagi lewat lazy-register saat event berikutnya. Cleanup unload menutup sesi dikenal dengan PATCH `selesai`.
 
 ## Diagnosis: log lokal per proses (#219)
 
