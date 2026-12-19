@@ -9,10 +9,12 @@
 // JANGAN tambah export lain (risiko registrasi ganda).
 // Filter lokasi + prune (#250): subscribe V2 menerima event SEMUA lokasi di
 // server — instance ini hanya menangani sesi ber-directory folder ini.
-// Denyut berhenti untuk sesi hening >10 mnt (instance hidup sepanjang
+// Denyut berhenti untuk sesi hening >5 mnt (instance hidup sepanjang
 // service; tanpa prune kartu tak pernah padam setelah sesi ditutup), dan
 // cleanup saat unload menutup sesi dikenal (PATCH selesai).
-const VERSI_PLUGIN = "2026.12.19.1";
+// Tombstone + guard kesegaran (#256): sesi yang di-prune dicatat agar
+// rekonsiliasi tak membangkitkannya lagi dari daftar sesi OpenCode.
+const VERSI_PLUGIN = "2026.12.19.2";
 // Butuh env di mesin: PDC_API_URL (default production; set eksplisit
 // untuk dev lokal), PDC_API_KEY (buat di webapp PDC > Pengaturan),
 // opsional PDC_MODE (plan/build).
@@ -195,7 +197,8 @@ const buatInti = async ({ client, project, directory, directorySumber = "adapter
   const cacheLokasi = new Map();
   const lokasiDitolak = new Set();
   const terakhirEvent = new Map(); // sessionId -> epoch ms event terakhir milik kita
-  const PRUNE_DENYUT_MS = 10 * 60 * 1000;
+  const pruneLewat = new Map(); // sessionId -> epoch ms di-prune (#256): rekonsiliasi melewatinya
+  const PRUNE_DENYUT_MS = 5 * 60 * 1000;
   const normDirLokal = (d) => {
     try {
       return String(d || "")
@@ -301,14 +304,17 @@ const buatInti = async ({ client, project, directory, directorySumber = "adapter
       }
     }
     for (const [id, meta] of dikenal) {
-      // Prune (#250): sesi tanpa event apa pun >10 mnt berhenti di-denyut —
+      // Prune (#250): sesi tanpa event apa pun >5 mnt berhenti di-denyut —
       // instance plugin hidup sepanjang service, tanpa ini kartu tak pernah
       // padam setelah sesi ditutup. Event berikutnya mendaftarkan ulang.
+      // Tombstone (#256): catat agar rekonsiliasi tak membangkitkannya lagi.
       const heningMs = Date.now() - (terakhirEvent.get(id) ?? 0);
       if (heningMs > PRUNE_DENYUT_MS) {
         dikenal.delete(id);
         denyutOk.delete(id);
         terakhirEvent.delete(id);
+        if (pruneLewat.size > 500) pruneLewat.clear();
+        pruneLewat.set(id, Date.now());
         catat("denyut-lewat", { sessionId: id, rincian: { alasan: "hening", hening_mnt: Math.floor(heningMs / 60000) } });
         continue;
       }
@@ -723,6 +729,7 @@ const buatInti = async ({ client, project, directory, directorySumber = "adapter
       return;
     }
     if (sidEvent) terakhirEvent.set(sidEvent, Date.now());
+    if (sidEvent) pruneLewat.delete(sidEvent); // event nyata membatalkan tombstone (#256)
     // Jejak lifecycle selalu dicatat (#219); message.* hanya saat DEBUG
     // (terlalu deras untuk log selalu-on).
     if (SIKLUS.has(tipe) || DEBUG) {
@@ -954,6 +961,16 @@ const buatInti = async ({ client, project, directory, directorySumber = "adapter
           cocokNol += 1;
           continue;
         }
+        // (#256) Sesi yang sudah di-prune tak boleh bangkit via rekonsiliasi —
+        // daftar sesi OpenCode memuat sesi lama yang sudah ditutup di TUI.
+        // Tombstone hanya batal oleh event nyata (tangani/sesudahTool).
+        if (pruneLewat.has(id)) continue;
+        // Guard kesegaran: sesi basi (update terakhir di luar jendela prune)
+        // dilewati. Field waktu tak terbaca = guard tak berlaku (tombstone
+        // tetap menjadi penjaga utama).
+        const updMentah = it?.time?.updated ?? it?.time?.updatedAt ?? it?.updated_at ?? it?.updated;
+        const updMs = updMentah ? new Date(updMentah).getTime() : NaN;
+        if (!Number.isNaN(updMs) && Date.now() - updMs > PRUNE_DENYUT_MS) continue;
         await daftarkan(id, { lewat: "rekonsiliasi", reopen: true });
       }
       if (cocokNol > 0) catat("rekonsiliasi-lewat", { sessionId: null, rincian: { alasan: "tak-cocok", jumlah: cocokNol } });
@@ -1015,6 +1032,7 @@ const buatInti = async ({ client, project, directory, directorySumber = "adapter
         }
         if (sid) terakhir = sid;
         if (sid) terakhirEvent.set(sid, Date.now());
+        if (sid) pruneLewat.delete(sid);
         catat("tool", { sessionId: sid, rincian: { tool: namaTool, paths: paths.length, fallback: lewatFallback } });
         if (sid) await sinyalKerja(sid); // tool apa pun = bukti sibuk
         if (paths.length > 0 && alatTulis.test(namaTool)) {
