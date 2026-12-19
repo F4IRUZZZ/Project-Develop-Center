@@ -1,10 +1,16 @@
 # Plugin pdc-presence — sesi AI terlihat di PDC
 
-> Format OpenCode **v1.18** (Issue #154): SATU named export
-> `export const PdcPresence = async (input) => ({ event, "tool.execute.after" })`
-> (lihat `node_modules/@opencode-ai/plugin/dist/example.js`). Format V2 lama
-> (`export default { id, setup }` + `ctx.event.subscribe()`) TIDAK dimuat
-> v1.18 — jangan kembalikan pola itu.
+> Format DUAL (V1: Issue #154, V2: Issue #248): SATU
+> `export default { id: "pdc-presence", setup(ctx), server(ctx) }`.
+> OpenCode V2 (mis. 2.6.4) membaca `setup(ctx)` — event via
+> `ctx.event.subscribe()`, tool via `ctx.tool.hook("execute.after", ...)`,
+> lokasi dari `ctx.location` — dan mengabaikan `server()`. OpenCode V1
+> (>= 1.18.29) membaca `server(ctx)` dan memakai hook yang dikembalikannya.
+> Tanpa default-export ini V2 menolak plugin ("Plugin must export a default
+> definition with an id and an effect or setup function"). `Plugin.define`
+> sengaja TIDAK diimpor: object polos lolos skema yang sama, dan file .js
+> salinan per-repo tetap tanpa dependency yang harus ter-resolve. Jangan
+> tambah export lain (risiko registrasi ganda).
 
 Plugin OpenCode yang melaporkan lifecycle sesi (buka/tutup) ke PDC secara
 otomatis, tanpa campur tangan LLM. Dengan ini revisi/sesi lanjutan yang
@@ -20,7 +26,7 @@ tanpa perintah PDC pun tetap terlacak per repo.
    - `PDC_API_URL` — default production (`https://project-develop-center.vercel.app`); isi `http://localhost:3000` hanya untuk dev lokal.
    - `PDC_API_KEY` — key mesin (buat di webapp PDC > Pengaturan). **Jangan taruh key di file plugin.**
    - `PDC_MODE` — opsional, `plan` bila sesi itu dipakai untuk rencana saja.
-3. Restart total OpenCode (semua instance) agar plugin dimuat.
+3. Restart total OpenCode (semua instance) agar plugin dimuat — atau di V2 jalankan `/reload` setelah file plugin diganti.
 4. Buka sesi di repo itu → kartu repo di PDC tampil **AI aktif** <10 detik.
 5. Diam 30 menit pun tetap menyala (denyut interval tiap 60 dtk); tutup OpenCode → padam ≤~4 menit.
 

@@ -1,11 +1,13 @@
 // pdc-presence — plugin OpenCode: laporkan lifecycle sesi ke PDC.
 // Taruh di: <repo>/.opencode/plugins/pdc-presence.js  (per repo)
-// Format OpenCode v1.18: SATU named export function (lihat
-// node_modules/@opencode-ai/plugin/dist/example.js: `export const X = ...`).
-// JANGAN tambah export lain / default export (risiko registrasi ganda).
-// JANGAN `import { Plugin } from "@opencode/plugin"`: tak ter-resolve dari
-// file .js polos dan hanya helper type — object return lolos skema yang sama.
-const VERSI_PLUGIN = "2026.10.21";
+// Format DUAL (OpenCode 1.18.29+ dan V2): SATU `export default { id, setup, server }`.
+// - V2 (mis. 2.6.4) membaca `setup(ctx)` dan mengabaikan `server()`.
+//   `Plugin.define` TIDAK diimpor: object polos dengan id + setup lolos
+//   skema yang sama (pola ini terbukti di plugin global), dan file .js polos
+//   hasil salinan per-repo tidak punya dependency yang perlu ter-resolve.
+// - V1 (>= 1.18.29) membaca `server(ctx)` dan memakai hook yang dikembalikannya.
+// JANGAN tambah export lain (risiko registrasi ganda).
+const VERSI_PLUGIN = "2026.12.19";
 // Butuh env di mesin: PDC_API_URL (default production; set eksplisit
 // untuk dev lokal), PDC_API_KEY (buat di webapp PDC > Pengaturan),
 // opsional PDC_MODE (plan/build).
@@ -26,12 +28,11 @@ const VERSI_PLUGIN = "2026.10.21";
 // sesiAktif dashboard (tak ada event tutup-proses di OpenCode, jadi
 // goodbye-message tak bisa diandalkan).
 
-export const PdcPresence = async (input) => {
-  // v1.18: lokasi = input.directory (fallback worktree/cwd). Semua state
-  // per-proses di bawah ini. Timer unref agar tak menahan proses.
-  const { client, project } = input ?? {};
-  const directory = input?.directory || input?.worktree || process.cwd() || "";
-  const directorySumber = input?.directory ? "input.directory" : input?.worktree ? "worktree" : process.cwd() ? "cwd(fallback)" : "kosong";
+const buatInti = async ({ client, project, directory, directorySumber = "adapter", appVersion = process.env.OPENCODE_VERSION ?? "tak-dikenal" }) => {
+  // Semua state per-proses di bawah ini. directory/project/client berasal dari
+  // adapter runtime: V1 `server(ctx)` (ctx.directory/worktree/project/client)
+  // atau V2 `setup(ctx)` (ctx.location.directory/project + adapter ctx.session/ctx.app).
+  // Timer unref agar tak menahan proses.
   const API = (process.env.PDC_API_URL || "https://project-develop-center.vercel.app").replace(/\/$/, "");
   const KEY = process.env.PDC_API_KEY || "";
   // Env eksplisit menang; bila tak diset, mode bersifat dinamis per-event
@@ -40,8 +41,7 @@ export const PdcPresence = async (input) => {
   const ENV_MODE = process.env.PDC_MODE === "plan" || process.env.PDC_MODE === "build" ? process.env.PDC_MODE : null;
   const MODE = ENV_MODE ?? "build";
   const MODE_SUMBER = ENV_MODE ? "env" : "default(build, dinamis per-event)";
-  // v1.18 tak punya ctx.app — baca versi dari env bila ada.
-  const appVersion = process.env.OPENCODE_VERSION ?? "tak-dikenal";
+  // appVersion dari adapter (V2: ctx.app.version; V1: env OPENCODE_VERSION).
 
   // Mode tenang default: sukses diam, gagal bersuara.
   // Set PDC_DEBUG=1 untuk log detail lengkap seperti dulu.
@@ -629,6 +629,11 @@ export const PdcPresence = async (input) => {
   const SIKLUS = new Set(["session.created", "session.idle", "session.status", "session.deleted", "session.error"]);
   const tanpaIdTerakhir = new Map(); // tipe event -> epoch ms (throttle forensik)
   const tangani = async (event) => {
+    // Normalisasi bentuk event: V1 {type, properties}; stream V2 bisa
+    // {type, data}. Samakan ke {type, properties} sebelum dibaca di mana pun.
+    if (event && typeof event === "object" && !event.properties && event.data && typeof event.data === "object") {
+      event = { type: event.type, properties: event.data };
+    }
     const tipe = (() => {
       try {
         return String(event?.type ?? "tak-dikenal");
@@ -852,7 +857,7 @@ export const PdcPresence = async (input) => {
     }
     try {
       const daftar = await client.session.list();
-      const arr = Array.isArray(daftar) ? daftar : daftar?.data ?? [];
+      const arr = Array.isArray(daftar) ? daftar : daftar?.items ?? daftar?.data ?? daftar?.sessions ?? [];
       if (!Array.isArray(arr)) {
         catat("rekonsiliasi-lewat", { sessionId: null, rincian: { alasan: "bentuk-tak-dikenal" } });
         return;
@@ -862,10 +867,12 @@ export const PdcPresence = async (input) => {
       for (const it of arr) {
         const id = typeof it?.id === "string" && it.id ? it.id : null;
         if (!id || dikenal.has(id)) continue;
-        const dirIt = normDir(it?.directory);
+        const dirIt = normDir(it?.directory ?? it?.location?.directory);
         const cocok =
           (dirIt && dirKita && (dirIt === dirKita || dirIt.startsWith(dirKita + "/") || dirKita.startsWith(dirIt + "/"))) ||
-          (typeof it?.projectID === "string" && project && it.projectID === project.id);
+          ((typeof it?.projectID === "string" || typeof it?.project_id === "string") &&
+            project &&
+            (it.projectID ?? it.project_id) === project.id);
         if (!cocok) {
           cocokNol += 1;
           continue;
@@ -903,11 +910,7 @@ export const PdcPresence = async (input) => {
     return out;
   };
 
-  return {
-    event: async ({ event }) => {
-      await tangani(event);
-    },
-    "tool.execute.after": async (toolInput) => {
+  const sesudahTool = async (toolInput) => {
       try {
         const t = toolInput ?? {};
         const namaTool = typeof t.tool === "string" ? t.tool : "";
@@ -937,6 +940,82 @@ export const PdcPresence = async (input) => {
       } catch {
         /* abaikan */
       }
-    },
   };
+
+  const tutup = () => {
+    clearInterval(denyutTimer);
+    clearInterval(siramTimer);
+    process.removeListener("SIGTERM", pendengarTutup.SIGTERM);
+    process.removeListener("SIGINT", pendengarTutup.SIGINT);
+  };
+
+  return { tangani, sesudahTool, tutup };
+};
+
+// Adapter client V2 -> bentuk client V1 yang dipakai inti plugin
+// (client.app.log + client.session.list). ctx V2 berfungsi sebagai client.
+const adapterClientV2 = (ctx, directory) => ({
+  app: {
+    log: (input) => ctx.app.log(input),
+  },
+  session: {
+    list: async () => ctx.session.list({ directory, limit: 100 }),
+  },
+});
+
+export default {
+  id: "pdc-presence",
+  // OpenCode V2: server() diabaikan, setup() yang dipanggil.
+  async setup(ctx) {
+    const directory = ctx.location?.directory || process.cwd() || "";
+    const inti = await buatInti({
+      client: adapterClientV2(ctx, directory),
+      project: ctx.location?.project,
+      directory,
+      directorySumber: "ctx.location.directory",
+      appVersion: ctx.app?.version,
+    });
+    const controller = new AbortController();
+    void (async () => {
+      try {
+        for await (const event of ctx.event.subscribe({ signal: controller.signal })) {
+          await inti.tangani(event);
+        }
+      } catch {
+        /* stream berhenti saat cleanup/abort — abaikan */
+      }
+    })();
+    if (ctx.tool?.hook) {
+      await ctx.tool.hook("execute.after", async (event) => {
+        await inti.sesudahTool({
+          tool: event?.tool,
+          sessionID: event?.sessionID,
+          args: event?.input ?? {},
+        });
+      });
+    }
+    return () => {
+      controller.abort();
+      inti.tutup();
+    };
+  },
+  // OpenCode V1 (>= 1.18.29): membaca server() dan hook yang dikembalikannya.
+  async server(ctx) {
+    const directory = ctx?.directory || ctx?.worktree || process.cwd() || "";
+    const inti = await buatInti({
+      client: ctx?.client ?? ctx,
+      project: ctx?.project,
+      directory,
+      directorySumber: ctx?.directory ? "input.directory" : ctx?.worktree ? "worktree" : "cwd(fallback)",
+    });
+    return {
+      event: async ({ event }) => {
+        await inti.tangani(event);
+      },
+      "tool.execute.after": async (toolInput) => {
+        await inti.sesudahTool(toolInput);
+      },
+      dispose: async () => inti.tutup(),
+    };
+  },
 };
